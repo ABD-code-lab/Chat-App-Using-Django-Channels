@@ -1,0 +1,198 @@
+<!-- templates/chat/chat_room.html -->
+{% extends 'base.html' %}
+
+{% block title %}Chat with {{ other_user.username }} - Chat App{% endblock %}
+
+{% block content %}
+<div class="row">
+    <div class="col-12">
+        <div class="card chat-container">
+            <!-- Chat header -->
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <div>
+                    <h5 class="mb-0">
+                        <i class="bi bi-person-circle"></i>
+                        {{ other_user.get_full_name|default:other_user.username }}
+                    </h5>
+                    <small class="text-muted">@{{ other_user.username }}</small>
+                </div>
+                <a href="{% url 'home' %}" class="btn btn-outline-primary btn-sm">
+                    <i class="bi bi-arrow-left"></i> Back
+                </a>
+            </div>
+            
+            <!-- Messages container -->
+            <div class="card-body messages-container" id="messages-container">
+                <!-- Messages will be loaded here -->
+                {% for message in messages %}
+                    <div class="message {% if message.sender == user %}sent{% else %}received{% endif %}">
+                        <div class="message-content">{{ message.content }}</div>
+                        <small class="d-block mt-1 opacity-75" style="font-size: 0.75em;">
+                            {{ message.timestamp|date:"g:i A" }}
+                            {% if message.sender == user and message.is_read %}
+                                <i class="bi bi-check-all text-info"></i>
+                            {% elif message.sender == user %}
+                                <i class="bi bi-check"></i>
+                            {% endif %}
+                        </small>
+                    </div>
+                {% empty %}
+                    <div class="text-center text-muted mt-5">
+                        <p>No messages yet. Start the conversation!</p>
+                    </div>
+                {% endfor %}
+            </div>
+            
+            <!-- Typing indicator -->
+            <div id="typing-indicator" class="typing-indicator mx-3 mb-2" style="display: none;"></div>
+            
+            <!-- Message input -->
+            <div class="card-footer">
+                <form id="message-form">
+                    {% csrf_token %}
+                    <div class="input-group">
+                        <input type="text" 
+                               id="message-input" 
+                               class="form-control" 
+                               placeholder="Type your message here..." 
+                               autocomplete="off"
+                               required>
+                        <button class="btn btn-primary" type="submit">
+                            <i class="bi bi-send"></i> Send
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    // Get room ID and other user ID
+    const roomId = '{{ room.id }}';
+    const currentUserId = {{ user.id }};
+    const otherUserId = {{ other_user.id }};
+    const currentUsername = '{{ user.username }}';
+    const otherUsername = '{{ other_user.username }}';
+    
+    // WebSocket connection
+    const chatSocket = new WebSocket(
+        'ws://' + window.location.host + '/ws/chat/' + roomId + '/'
+    );
+    
+    // Elements
+    const messagesContainer = document.getElementById('messages-container');
+    const messageForm = document.getElementById('message-form');
+    const messageInput = document.getElementById('message-input');
+    const typingIndicator = document.getElementById('typing-indicator');
+    
+    // Typing timeout
+    let typingTimeout;
+    
+    // Scroll to bottom of messages
+    function scrollToBottom() {
+        messagesContainer.scrollTop = messagesContainer.scrollHeight;
+    }
+    
+    // Add message to chat
+    function addMessage(data, isSent = false) {
+        const messageDiv = document.createElement('div');
+        messageDiv.className = `message ${isSent ? 'sent' : 'received'}`;
+        
+        const time = new Date(data.timestamp).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+        
+        messageDiv.innerHTML = `
+            <div class="message-content">${data.message}</div>
+            <small class="d-block mt-1 opacity-75" style="font-size: 0.75em;">
+                ${time}
+                ${isSent ? '<i class="bi bi-check"></i>' : ''}
+            </small>
+        `;
+        
+        messagesContainer.appendChild(messageDiv);
+        scrollToBottom();
+    }
+    
+    // Handle incoming WebSocket messages
+    chatSocket.onmessage = function(e) {
+        const data = JSON.parse(e.data);
+        
+        if (data.type === 'chat_message') {
+            const isSent = data.sender_id == currentUserId;
+            addMessage(data, isSent);
+        } 
+        else if (data.type === 'typing') {
+            if (data.user_id == otherUserId) {
+                if (data.is_typing) {
+                    typingIndicator.textContent = `${data.username} is typing...`;
+                    typingIndicator.style.display = 'block';
+                } else {
+                    typingIndicator.style.display = 'none';
+                }
+            }
+        }
+    };
+    
+    // Handle WebSocket errors
+    chatSocket.onerror = function(e) {
+        console.error('WebSocket error:', e);
+    };
+    
+    // Handle form submission
+    messageForm.addEventListener('submit', function(e) {
+        e.preventDefault();
+        
+        const message = messageInput.value.trim();
+        if (message) {
+            // Send message via WebSocket
+            chatSocket.send(JSON.stringify({
+                'type': 'chat_message',
+                'message': message,
+                'sender_id': currentUserId
+            }));
+            
+            // Clear input
+            messageInput.value = '';
+            
+            // Stop typing indicator
+            chatSocket.send(JSON.stringify({
+                'type': 'typing',
+                'user_id': currentUserId,
+                'is_typing': false
+            }));
+        }
+    });
+    
+    // Handle typing indicator
+    messageInput.addEventListener('input', function() {
+        // Clear previous timeout
+        if (typingTimeout) clearTimeout(typingTimeout);
+        
+        // Send typing started
+        chatSocket.send(JSON.stringify({
+            'type': 'typing',
+            'user_id': currentUserId,
+            'is_typing': true
+        }));
+        
+        // Set timeout to stop typing indicator after 1 second of inactivity
+        typingTimeout = setTimeout(() => {
+            chatSocket.send(JSON.stringify({
+                'type': 'typing',
+                'user_id': currentUserId,
+                'is_typing': false
+            }));
+        }, 1000);
+    });
+    
+    // Scroll to bottom on page load
+    window.addEventListener('load', scrollToBottom);
+    
+    // Focus input on page load
+    window.addEventListener('load', function() {
+        messageInput.focus();
+    });
+</script>
+{% endblock %}
